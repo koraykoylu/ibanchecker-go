@@ -151,6 +151,16 @@ if result.Valid && result.NationalCheckValid != nil && !*result.NationalCheckVal
 
 `NationalCheckValid` reports a domestic account check digit run on top of the ISO 13616 checksum, such as Germany's per-bank Prüfziffer or the UK sort-code and account modulus check. It is advisory: an IBAN with `Valid` true is a valid IBAN whatever this says.
 
+### Bank logo
+
+`ValidationResult.BankLogo` and `BankRecord.BankLogo` are `nil` when no verified logo is held for the bank. It carries the mark the ibanchecker.cash result card shows: a file for light backgrounds, a file for dark backgrounds (the same URL when one file reads on both), whether the dark file needs a light chip behind it, and the format (`svg`, `png` or `webp`). Every logo is checked by hand against the bank's current mark, so not every bank has one yet; the field is empty then. The logos are the banks' trademarks, provided to identify the bank.
+
+```go
+if logo := result.BankLogo; logo != nil {
+	fmt.Println(logo.OnLight, logo.OnDark, logo.DarkNeedsLightBacking, logo.Format)
+}
+```
+
 ## Error handling
 
 A malformed IBAN is **not** an error: `Validate` returns a `*ValidationResult` with `Valid` false. Errors come back for transport, authentication, plan, quota and server-side problems only.

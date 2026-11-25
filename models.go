@@ -6,6 +6,21 @@ import "encoding/json"
 // absent, and Go's zero value cannot: a nil *bool means "not known for this
 // IBAN", which is not the same answer as false.
 
+// BankLogo is the bank's logo as the ibanchecker.cash result card shows it.
+// The logos are the banks' trademarks, provided to identify the bank.
+type BankLogo struct {
+	// OnLight is the file to draw on a light background.
+	OnLight string `json:"on_light"`
+	// OnDark is the file to draw on a dark background; the same URL as OnLight
+	// when one file reads on both.
+	OnDark string `json:"on_dark"`
+	// DarkNeedsLightBacking is true when OnDark has no dark variant: on a dark
+	// surface, draw it on a light chip.
+	DarkNeedsLightBacking bool `json:"dark_needs_light_backing"`
+	// Format is "svg", "png" or "webp".
+	Format string `json:"format"`
+}
+
 // ValidationResult is the result of validating one IBAN.
 //
 // Valid is the primary flag. When it is false only IBAN, Formatted, Country,
@@ -19,10 +34,14 @@ type ValidationResult struct {
 	Country     string `json:"country"`
 	CountryName string `json:"country_name"`
 
-	BankName      string `json:"bank_name"`
-	BankType      string `json:"bank_type"`
-	BIC           string `json:"bic"`
-	BankCity      string `json:"bank_city"`
+	BankName string `json:"bank_name"`
+	BankType string `json:"bank_type"`
+	BIC      string `json:"bic"`
+	BankCity string `json:"bank_city"`
+
+	// BankLogo is nil when no verified logo is held for the bank.
+	BankLogo *BankLogo `json:"bank_logo"`
+
 	BankCode      string `json:"bank_code"`
 	BranchCode    string `json:"branch_code"`
 	AccountNumber string `json:"account_number"`
@@ -146,7 +165,11 @@ type BankRecord struct {
 	BranchCode   string `json:"branch_code"`
 	BankName     string `json:"bank_name"`
 	City         string `json:"city"`
-	CountryName  string `json:"country_name"`
+
+	// BankLogo is nil when no verified logo is held for the bank.
+	BankLogo *BankLogo `json:"bank_logo"`
+
+	CountryName string `json:"country_name"`
 
 	SEPA   *bool  `json:"sepa"`
 	Type   string `json:"type"`

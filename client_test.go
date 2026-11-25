@@ -58,14 +58,20 @@ func last(t *testing.T, calls *[]recorded) recorded {
 
 func TestValidateReturnsAPopulatedResult(t *testing.T) {
 	client, calls := newServer(t, 200, map[string]any{
-		"valid":                true,
-		"iban":                 "DE89370400440532013000",
-		"formatted":            "DE89 3704 0044 0532 0130 00",
-		"country":              "DE",
-		"country_name":         "Germany",
-		"bank_name":            "Commerzbank AG Cologne",
-		"bic":                  "COBADEFFXXX",
-		"bank_city":            "Köln",
+		"valid":        true,
+		"iban":         "DE89370400440532013000",
+		"formatted":    "DE89 3704 0044 0532 0130 00",
+		"country":      "DE",
+		"country_name": "Germany",
+		"bank_name":    "Commerzbank AG Cologne",
+		"bic":          "COBADEFFXXX",
+		"bank_city":    "Köln",
+		"bank_logo": map[string]any{
+			"on_light":                 "https://logos.ibanchecker.cash/logos/COBADEFF-dark.svg",
+			"on_dark":                  "https://logos.ibanchecker.cash/logos/COBADEFF-light.svg",
+			"dark_needs_light_backing": false,
+			"format":                   "svg",
+		},
 		"sepa":                 true,
 		"national_check_valid": true,
 	})
@@ -86,6 +92,9 @@ func TestValidateReturnsAPopulatedResult(t *testing.T) {
 	}
 	if result.BankCity != "Köln" {
 		t.Errorf("BankCity = %q", result.BankCity)
+	}
+	if result.BankLogo == nil || result.BankLogo.OnDark != "https://logos.ibanchecker.cash/logos/COBADEFF-light.svg" || result.BankLogo.Format != "svg" {
+		t.Errorf("BankLogo = %+v", result.BankLogo)
 	}
 	if result.SEPA == nil || !*result.SEPA {
 		t.Errorf("SEPA = %v, want a pointer to true", result.SEPA)
@@ -461,5 +470,20 @@ func TestACancelledContextStopsTheRequest(t *testing.T) {
 		if !strings.Contains(err.Error(), "context canceled") {
 			t.Errorf("Error() = %q, want the cancellation named", err.Error())
 		}
+	}
+}
+
+func TestABankWithoutALogoHasANilBankLogo(t *testing.T) {
+	client, _ := newServer(t, 200, map[string]any{
+		"valid":     true,
+		"iban":      "TR330006100519786457841326",
+		"bank_logo": nil,
+	})
+	result, err := client.Validate(context.Background(), "TR330006100519786457841326")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.BankLogo != nil {
+		t.Errorf("BankLogo = %+v, want nil", result.BankLogo)
 	}
 }
