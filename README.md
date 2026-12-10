@@ -153,7 +153,7 @@ if result.Valid && result.NationalCheckValid != nil && !*result.NationalCheckVal
 
 ### Bank logo
 
-`ValidationResult.BankLogo` and `BankRecord.BankLogo` are `nil` when no verified logo is held for the bank. It carries the mark the ibanchecker.cash result card shows: a file for light backgrounds, a file for dark backgrounds (the same URL when one file reads on both), whether the dark file needs a light chip behind it, and the format (`svg`, `png` or `webp`). Every logo is checked by hand against the bank's current mark, so not every bank has one yet; the field is empty then. The logos are the banks' trademarks, provided to identify the bank.
+`ValidationResult.BankLogo` and `BankRecord.BankLogo` are a `*BankLogo` or `nil`. It carries the mark the ibanchecker.cash result card shows: a file for light backgrounds, a file for dark backgrounds (the same URL when one file reads on both), whether the dark file needs a light chip behind it, and the format (`svg`, `png` or `webp`). Logos come with the Basic plan and above: on the Free plan, trial calls included, the field is always `nil`. On a paid plan it is `nil` when no verified logo is held for the bank (every logo is checked by hand against the bank's current mark, so not every bank has one yet) or when the bank code belongs to an institution other than the BIC's holder. The logos are the banks' trademarks, provided to identify the bank.
 
 ```go
 if logo := result.BankLogo; logo != nil {
