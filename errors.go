@@ -22,12 +22,13 @@ var (
 	// ErrNotFound is returned for HTTP 404: no such country code or BIC.
 	ErrNotFound = errors.New("not found")
 
-	// ErrRateLimit is returned for HTTP 429: the key's monthly quota was
-	// used up, or the call costs more than the requests left this month
-	// (Code "QUOTA_EXCEEDED"; ValidateBulk counts one request per IBAN and
-	// Extract one per IBAN found), or a CountryFormat call without a key went
-	// over 100 requests an hour per IP (Code "RATE_LIMIT_EXCEEDED"). The
-	// hourly limit applies to CountryFormat only.
+	// ErrRateLimit is returned for HTTP 429: the monthly quota, shared by all
+	// keys of the same email address, was used up, or the call costs more than
+	// the requests left this month (Code "QUOTA_EXCEEDED"; ValidateBulk counts
+	// one request per IBAN and Extract one per IBAN found), or CountryFormat
+	// calls, with or without a key, went over 100 requests an hour per IP
+	// (Code "RATE_LIMIT_EXCEEDED"). The hourly limit applies to CountryFormat
+	// only.
 	ErrRateLimit = errors.New("rate limited")
 
 	// ErrAPI is returned for any other error status, and for a response body
@@ -44,8 +45,9 @@ var (
 // Error carries everything the API said about a failure.
 //
 // A malformed IBAN is not an error: Validate returns a ValidationResult with
-// Valid false. These are returned for transport, authentication, plan, quota
-// and server-side problems only.
+// Valid false. These are returned for bad requests (HTTP 400, an empty IBAN
+// included), unknown country codes and BICs (404), and authentication, plan,
+// quota, rate-limit, server-side and transport problems.
 type Error struct {
 	// Status is the HTTP status, or 0 when the request never completed.
 	Status int

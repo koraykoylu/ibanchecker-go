@@ -62,7 +62,7 @@ What a key can call follows its plan:
 
 A key whose email address has a verified account at [ibanchecker.cash/dashboard](https://ibanchecker.cash/dashboard) can try the methods its plan lacks: `ValidateBulk` with up to 10 IBANs per call, `LookupBIC`, and `Extract` with up to 5,000 characters per call. The trial applies to any plan that lacks the method, so a Basic key with a verified account can try `Extract`. A trial call over that size gets HTTP 400 with the code `TOO_MANY_IBANS` (bulk) or `TEXT_TOO_LONG` (extraction), returned as `ErrBadRequest`.
 
-`CountryFormat` works without a key, limited to 100 requests an hour per IP; beyond that the API answers HTTP 429 with the code `RATE_LIMIT_EXCEEDED`. The hourly limit applies to country formats only.
+`CountryFormat` works without a key. It is limited to 100 requests an hour per IP, with or without one; beyond that the API answers HTTP 429 with the code `RATE_LIMIT_EXCEEDED`. The hourly limit applies to country formats only.
 
 ```go
 client := ibanchecker.New("YOUR_API_KEY")
@@ -71,7 +71,7 @@ client := ibanchecker.New(os.Getenv("IBANCHECKER_API_KEY"))
 formats := ibanchecker.New("") // CountryFormat only
 ```
 
-The key is sent as `Authorization: Bearer <key>`. Requests made with it count against its monthly quota: `Validate` and `LookupBIC` count one request per call, `ValidateBulk` one per IBAN in the call, and `Extract` one per IBAN found (at least one per call). Once the quota is used up the API answers HTTP 429 with the code `QUOTA_EXCEEDED` until the 1st of the next month (UTC), and a call that costs more than the requests left this month gets the same answer.
+The key is sent as `Authorization: Bearer <key>`. Requests made with it count against the monthly quota, which all keys of the same email address share: `Validate` and `LookupBIC` count one request per call, `ValidateBulk` one per IBAN in the call, and `Extract` one per IBAN found (at least one per call). Once the quota is used up the API answers HTTP 429 with the code `QUOTA_EXCEEDED` until the 1st of the next month (UTC), and a call that costs more than the requests left this month gets the same answer.
 
 ### A method outside the key's plan
 
@@ -124,7 +124,7 @@ for _, r := range batch.Results {
 
 ### Country format and BIC lookup
 
-`CountryFormat` works without a key, limited to 100 requests an hour per IP. `LookupBIC` needs a key on the Basic plan or above, or a key with a verified account on the trial.
+`CountryFormat` works without a key; it is limited to 100 requests an hour per IP, with or without one. `LookupBIC` needs a key on the Basic plan or above, or a key with a verified account on the trial.
 
 ```go
 spec, err := client.CountryFormat(ctx, "DE")
@@ -163,7 +163,7 @@ if logo := result.BankLogo; logo != nil {
 
 ## Error handling
 
-A malformed IBAN is **not** an error: `Validate` returns a `*ValidationResult` with `Valid` false. Errors come back for transport, authentication, plan, quota and server-side problems only.
+A malformed IBAN is **not** an error: `Validate` returns a `*ValidationResult` with `Valid` false. Errors come back when the API refuses the request (400, an empty IBAN included), the key (401) or the plan (403), when a country code or BIC is not found (404), when a limit is reached (429), and on server-side or transport problems.
 
 Compare with `errors.Is` for the common branches, and reach for `errors.As` when you need the detail:
 
@@ -191,7 +191,7 @@ A `QUOTA_EXCEEDED` error also carries `upgrade_url` in `apiErr.Response`. A `PLA
 | `ErrBadRequest` | HTTP 400, the request was malformed, or a trial call went over the trial size (`TOO_MANY_IBANS`, `TEXT_TOO_LONG`) |
 | `ErrAuthentication` | HTTP 401, the API key is missing (every method except `CountryFormat` needs one, `LookupBIC` included), invalid or inactive |
 | `ErrNotFound` | HTTP 404, no such country code or BIC |
-| `ErrRateLimit` | HTTP 429, the key's monthly quota is used up or the call costs more than is left (`QUOTA_EXCEEDED`), or `CountryFormat` without a key went over 100 an hour (`RATE_LIMIT_EXCEEDED`) |
+| `ErrRateLimit` | HTTP 429, the monthly quota, shared by all keys of the same email address, is used up or the call costs more than is left (`QUOTA_EXCEEDED`), or `CountryFormat`, with or without a key, went over 100 an hour per IP (`RATE_LIMIT_EXCEEDED`) |
 | `ErrAPI` | any other error status, including HTTP 403 `PLAN_REQUIRED` (the key's plan does not include the method), or a body that could not be read |
 | `ErrTransport` | the request never reached the API: DNS, TLS, connection, timeout |
 

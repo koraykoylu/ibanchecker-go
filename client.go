@@ -23,8 +23,9 @@
 //
 // Validate and LookupBIC count one request against the monthly quota,
 // ValidateBulk one per IBAN in the call, and Extract one per IBAN found (at
-// least one per call). CountryFormat works without a key, limited to 100
-// requests an hour per IP.
+// least one per call). All keys of the same email address share that quota.
+// CountryFormat works without a key; it is limited to 100 requests an hour per
+// IP, with or without one.
 //
 //	client := ibanchecker.New(os.Getenv("IBANCHECKER_API_KEY"))
 //
@@ -38,7 +39,9 @@
 //
 // A malformed IBAN is not an error: Validate returns a ValidationResult with
 // Valid false and an Error plus ErrorCode explaining why. Errors are returned
-// for transport, authentication, plan, quota and server-side problems only.
+// for bad requests (HTTP 400, an empty IBAN included), unknown country codes
+// and BICs (404), and authentication, plan, quota, rate-limit, server-side and
+// transport problems.
 package ibanchecker
 
 import (
@@ -90,8 +93,8 @@ func WithTimeout(d time.Duration) Option {
 }
 
 // New returns a Client. Every method except CountryFormat needs an API key.
-// An empty apiKey is accepted, but then only CountryFormat succeeds, limited
-// to 100 requests an hour per IP.
+// An empty apiKey is accepted, but then only CountryFormat succeeds. That
+// method is limited to 100 requests an hour per IP, with or without a key.
 func New(apiKey string, opts ...Option) *Client {
 	c := &Client{
 		apiKey:  apiKey,
@@ -169,9 +172,9 @@ func (c *Client) Extract(ctx context.Context, text string) (*BatchResult, error)
 // CountryFormat returns the IBAN format specification for an ISO 3166-1
 // alpha-2 country code, for example "DE".
 //
-// It is the only method that works without a key, limited to 100 requests an
-// hour per IP; beyond that the API answers HTTP 429 with the code
-// "RATE_LIMIT_EXCEEDED", returned as ErrRateLimit.
+// It is the only method that works without a key. It is limited to 100 requests
+// an hour per IP, with or without one; beyond that the API answers HTTP 429
+// with the code "RATE_LIMIT_EXCEEDED", returned as ErrRateLimit.
 func (c *Client) CountryFormat(ctx context.Context, country string) (*FormatSpec, error) {
 	var out FormatSpec
 	path := "/formats/" + url.PathEscape(strings.ToLower(country))
