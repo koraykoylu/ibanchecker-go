@@ -57,7 +57,7 @@ import (
 )
 
 // Version goes out in the User-Agent header.
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 // DefaultBaseURL is the production API.
 const DefaultBaseURL = "https://ibanchecker.cash/api/v1"
