@@ -487,3 +487,155 @@ func TestABankWithoutALogoHasANilBankLogo(t *testing.T) {
 		t.Errorf("BankLogo = %+v, want nil", result.BankLogo)
 	}
 }
+
+const mergedBody = `{
+	"valid": true,
+	"iban": "ES0200750418150200051332",
+	"payment_check": {
+		"bank_status": "merged",
+		"bank_code_withdrawn": false,
+		"warnings": [{
+			"code": "BANK_MERGED",
+			"message": "Banco Popular was absorbed by Banco Santander.",
+			"successor": "Banco Santander",
+			"source": "https://www.santander.com/"
+		}]
+	},
+	"schemes": {"sct": null, "sct_inst": null, "sdd_core": null, "sdd_b2b": null, "vop": null}
+}`
+
+func TestPaymentCheckAndSchemesAreTyped(t *testing.T) {
+	client, _ := newServer(t, 200, mergedBody)
+	result, err := client.Validate(context.Background(), "ES02")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	check := result.PaymentCheck
+	if check == nil || check.BankStatus != "merged" || check.BankCodeWithdrawn == nil || *check.BankCodeWithdrawn {
+		t.Fatalf("PaymentCheck = %+v", check)
+	}
+	want := PaymentWarning{
+		Code:      "BANK_MERGED",
+		Message:   "Banco Popular was absorbed by Banco Santander.",
+		Successor: "Banco Santander",
+		Source:    "https://www.santander.com/",
+	}
+	if len(check.Warnings) != 1 || check.Warnings[0] != want {
+		t.Errorf("Warnings = %+v, want %+v", check.Warnings, want)
+	}
+	if result.Schemes == nil || result.Schemes.SCT != nil {
+		t.Errorf("Schemes = %+v, want five unknown flags", result.Schemes)
+	}
+
+	client, _ = newServer(t, 200, `{"valid": true, "iban": "X", "schemes": {"sct": true, "sct_inst": false}}`)
+	result, err = client.Validate(context.Background(), "X")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s := result.Schemes
+	if s.SCT == nil || !*s.SCT || s.SCTInst == nil || *s.SCTInst || s.VOP != nil {
+		t.Errorf("Schemes = %+v, want true, false and unknown kept apart", s)
+	}
+}
+
+func TestPaymentFieldsAreNilBelowTheirPlan(t *testing.T) {
+	for _, body := range []string{
+		`{"valid": true, "iban": "X"}`,
+		`{"valid": true, "iban": "X", "payment_check": null, "schemes": null}`,
+	} {
+		client, _ := newServer(t, 200, body)
+		result, err := client.Validate(context.Background(), "X")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result.PaymentCheck != nil || result.Schemes != nil {
+			t.Errorf("%s: PaymentCheck = %+v, Schemes = %+v, want nil", body, result.PaymentCheck, result.Schemes)
+		}
+	}
+}
+
+func TestBulkSendsAnIdempotencyKeyOnlyWhenGiven(t *testing.T) {
+	client, calls := newServer(t, 200, `{"count": 1, "valid_count": 1, "invalid_count": 0, "results": [`+mergedBody+`]}`)
+	const key = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	batch, err := client.ValidateBulkIdempotent(context.Background(), []string{"ES02"}, key)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := last(t, calls).header.Get("Idempotency-Key"); got != key {
+		t.Errorf("Idempotency-Key = %q, want %q", got, key)
+	}
+	if batch.Results[0].PaymentCheck == nil {
+		t.Error("the bulk result lost its payment check")
+	}
+
+	if _, err := client.ValidateBulk(context.Background(), []string{"ES02"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, sent := last(t, calls).header["Idempotency-Key"]; sent {
+		t.Error("ValidateBulk sent an Idempotency-Key")
+	}
+}
+
+func TestPaymentQRReturnsTheImageUntouched(t *testing.T) {
+	image := "\x89PNG\r\n\x1a\n\x00\xff"
+	client, calls := newServer(t, 200, image)
+	got, err := client.PaymentQR(context.Background(), PaymentQRInput{
+		IBAN:                "DE89370400440532013000",
+		Name:                "Example GmbH",
+		Amount:              "49.90",
+		StructuredReference: "RF18539007547034",
+		Format:              "png",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(got) != image {
+		t.Errorf("image = %q, want %q", got, image)
+	}
+	call := last(t, calls)
+	if call.method != http.MethodPost || call.path != "/qr" {
+		t.Errorf("called %s %s, want POST /qr", call.method, call.path)
+	}
+	want := `{"iban":"DE89370400440532013000","name":"Example GmbH","amount":"49.90","structured_reference":"RF18539007547034","format":"png"}`
+	if call.body != want {
+		t.Errorf("body = %s, want %s", call.body, want)
+	}
+}
+
+func TestARefusedQRFieldIsNamed(t *testing.T) {
+	client, _ := newServer(t, 400, `{"error": "Too large.", "error_code": "INVALID_QR_FIELD", "field": "amount"}`)
+	image, err := client.PaymentQR(context.Background(), PaymentQRInput{IBAN: "DE89370400440532013000", Name: "Example GmbH", Amount: "1000000000000"})
+	var apiErr *Error
+	if !errors.Is(err, ErrBadRequest) || !errors.As(err, &apiErr) {
+		t.Fatalf("want ErrBadRequest, got %v", err)
+	}
+	if apiErr.Code != "INVALID_QR_FIELD" || apiErr.Response["field"] != "amount" || image != nil {
+		t.Errorf("Code = %q, field = %v, image = %q", apiErr.Code, apiErr.Response["field"], image)
+	}
+}
+
+func TestLookupBICCarriesTheRegisterFields(t *testing.T) {
+	client, _ := newServer(t, 200, `{
+		"bic": "HYVEDEMM", "address": "Arabellastraße 12", "postal_code": "81925",
+		"schemes": {"sct": true, "sct_inst": true, "sdd_core": true, "sdd_b2b": true, "vop": true},
+		"lei": "2ZCNRR8UK83OBTEK2170", "lei_lapsed_since": null,
+		"registered_office": {"address": "Arabellastr. 12, 81925 München", "postal_code": "81925", "city": "München", "country_code": "DE", "source": "gleif"},
+		"parent_company": {"name": "UniCredit S.p.A.", "legal_name": null, "country_code": "IT", "country_name": "Italy", "lei": "549300TRUWO2CD2G5692"}
+	}`)
+	bank, err := client.LookupBIC(context.Background(), "HYVEDEMM")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if bank.Schemes == nil || bank.Schemes.VOP == nil || !*bank.Schemes.VOP {
+		t.Errorf("Schemes = %+v", bank.Schemes)
+	}
+	if bank.PostalCode != "81925" || bank.LEI != "2ZCNRR8UK83OBTEK2170" || bank.LEILapsedSince != "" {
+		t.Errorf("PostalCode = %q, LEI = %q, LEILapsedSince = %q", bank.PostalCode, bank.LEI, bank.LEILapsedSince)
+	}
+	if bank.RegisteredOffice == nil || bank.RegisteredOffice.City != "München" {
+		t.Errorf("RegisteredOffice = %+v", bank.RegisteredOffice)
+	}
+	if bank.ParentCompany == nil || bank.ParentCompany.Name != "UniCredit S.p.A." {
+		t.Errorf("ParentCompany = %+v", bank.ParentCompany)
+	}
+}

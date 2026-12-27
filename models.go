@@ -21,6 +21,48 @@ type BankLogo struct {
 	Format string `json:"format"`
 }
 
+// PaymentWarning is one thing to read before paying the account.
+type PaymentWarning struct {
+	// Code is "BANK_MERGED", "BANK_CLOSED", "BANK_CODE_WITHDRAWN",
+	// "BANK_NOTICE", "SORT_CODE_MISMATCH" or "NATIONAL_CHECK_FAILED".
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	// Successor is the bank that took over, empty when none is held.
+	Successor string `json:"successor"`
+	// Source is the address the notice comes from, empty when none is held.
+	Source string `json:"source"`
+}
+
+// PaymentCheck is the bank's standing and the warnings a payer should read.
+// None of it changes Valid, and it does not say whether the account exists or
+// whose it is.
+type PaymentCheck struct {
+	// BankStatus is "active", "merged" or "closed", and empty when no bank is
+	// held for the code.
+	BankStatus string `json:"bank_status"`
+	// BankCodeWithdrawn is true when the national register has withdrawn the
+	// bank code while the institution goes on. Nil when no bank is held.
+	BankCodeWithdrawn *bool            `json:"bank_code_withdrawn"`
+	Warnings          []PaymentWarning `json:"warnings"`
+}
+
+// SchemeParticipation is the bank's place in the EPC registers on the day of
+// the call. A flag is nil when it is not known, and all five are nil for a bank
+// that has closed or merged.
+type SchemeParticipation struct {
+	// SCT is SEPA Credit Transfer.
+	SCT *bool `json:"sct"`
+	// SCTInst is SEPA Instant Credit Transfer.
+	SCTInst *bool `json:"sct_inst"`
+	// SDDCore is SEPA Direct Debit Core.
+	SDDCore *bool `json:"sdd_core"`
+	// SDDB2B is SEPA Direct Debit B2B.
+	SDDB2B *bool `json:"sdd_b2b"`
+	// VOP is Verification of Payee, as a responding bank that is ready for
+	// operations.
+	VOP *bool `json:"vop"`
+}
+
 // ValidationResult is the result of validating one IBAN.
 //
 // Valid is the primary flag. When it is false only IBAN, Formatted, Country,
@@ -62,6 +104,14 @@ type ValidationResult struct {
 	// the API did not say.
 	SEPA *bool  `json:"sepa"`
 	Flag string `json:"flag"`
+
+	// PaymentCheck comes with the Basic plan and above. Nil below it, on trial
+	// calls and on an invalid IBAN.
+	PaymentCheck *PaymentCheck `json:"payment_check"`
+
+	// Schemes comes with the Starter plan and above. Nil below it, on trial
+	// calls, on an invalid IBAN and when the bank is not in the directory.
+	Schemes *SchemeParticipation `json:"schemes"`
 
 	// Error and ErrorCode explain why Valid is false.
 	Error     string `json:"error"`
@@ -155,6 +205,27 @@ func (s *FormatSpec) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &s.Raw)
 }
 
+// RegisteredOffice is the registered office as a public register gives it. For
+// a foreign bank's branch it can be the bank's office abroad.
+type RegisteredOffice struct {
+	// Address is the whole address on one line.
+	Address     string `json:"address"`
+	PostalCode  string `json:"postal_code"`
+	City        string `json:"city"`
+	CountryCode string `json:"country_code"`
+	// Source is "gleif", or "giava" for Banca d'Italia's register.
+	Source string `json:"source"`
+}
+
+// ParentCompany is the group a bank belongs to.
+type ParentCompany struct {
+	Name        string `json:"name"`
+	LegalName   string `json:"legal_name"`
+	CountryCode string `json:"country_code"`
+	CountryName string `json:"country_name"`
+	LEI         string `json:"lei"`
+}
+
 // BankRecord is the institution behind a SWIFT/BIC code.
 type BankRecord struct {
 	BIC          string `json:"bic"`
@@ -174,6 +245,20 @@ type BankRecord struct {
 	SEPA   *bool  `json:"sepa"`
 	Type   string `json:"type"`
 	Status string `json:"status"`
+
+	Address    string               `json:"address"`
+	PostalCode string               `json:"postal_code"`
+	Schemes    *SchemeParticipation `json:"schemes"`
+
+	// LEI is the Legal Entity Identifier GLEIF maps to the BIC.
+	LEI string `json:"lei"`
+	// LEILapsedSince is the date a lapsed LEI registration fell due, as
+	// YYYY-MM-DD, and empty while it is current.
+	LEILapsedSince   string            `json:"lei_lapsed_since"`
+	RegisteredOffice *RegisteredOffice `json:"registered_office"`
+	// ParentCompany is nil when no parent is held, which does not mean the bank
+	// is independent.
+	ParentCompany *ParentCompany `json:"parent_company"`
 
 	// Raw is the untouched response body.
 	Raw map[string]any `json:"-"`

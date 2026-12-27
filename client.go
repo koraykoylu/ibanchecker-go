@@ -1,9 +1,9 @@
 // Package ibanchecker is the official Go client for the ibanchecker.cash IBAN
 // validation API.
 //
-// Validate IBANs across 92 countries, validate up to 100 IBANs per request,
-// extract IBANs from free text, look up country format specifications and
-// resolve SWIFT/BIC codes.
+// Validate IBANs across 92 countries, one at a time or up to 10,000 in one
+// request, extract IBANs from free text, look up country format
+// specifications, resolve SWIFT/BIC codes and draw payment QR codes.
 //
 // Every method except CountryFormat needs an API key, LookupBIC included;
 // without one the API answers HTTP 401, returned as ErrAuthentication. A free
@@ -12,16 +12,16 @@
 // for paid plans.
 //
 // What a key can call follows its plan. A free key covers Validate only;
-// ValidateBulk and LookupBIC need the Basic plan or above (Basic, Starter,
-// Growth, Enterprise), and Extract the Growth plan or above (Growth,
+// ValidateBulk, LookupBIC and PaymentQR need the Basic plan or above (Basic,
+// Starter, Growth, Enterprise), and Extract the Growth plan or above (Growth,
 // Enterprise). A key whose email address has a verified account at
 // https://ibanchecker.cash/dashboard can try the methods its plan lacks:
-// ValidateBulk with up to 10 IBANs per call, LookupBIC, and Extract with up to
-// 5,000 characters per call. Outside the trial, a call the key's plan does not
+// ValidateBulk with up to 10 IBANs per call, LookupBIC, PaymentQR, and Extract
+// with up to 5,000 characters per call. Outside the trial, a call the key's plan does not
 // include gets HTTP 403 with the code "PLAN_REQUIRED"; this client has no
 // sentinel for 403, so the *Error unwraps to ErrAPI.
 //
-// Validate and LookupBIC count one request against the monthly quota,
+// Validate, LookupBIC and PaymentQR count one request against the monthly quota,
 // ValidateBulk one per IBAN in the call, and Extract one per IBAN found (at
 // least one per call). All keys of the same email address share that quota.
 // CountryFormat works without a key; it is limited to 100 requests an hour per
@@ -57,7 +57,7 @@ import (
 )
 
 // Version goes out in the User-Agent header.
-const Version = "0.2.1"
+const Version = "0.3.0"
 
 // DefaultBaseURL is the production API.
 const DefaultBaseURL = "https://ibanchecker.cash/api/v1"
@@ -128,29 +128,81 @@ func refuseRedirect(req *http.Request, _ []*http.Request) error {
 // an Error plus ErrorCode explaining why.
 func (c *Client) Validate(ctx context.Context, iban string) (*ValidationResult, error) {
 	var out ValidationResult
-	err := c.request(ctx, http.MethodPost, "/validate", map[string]any{"iban": iban}, &out)
+	err := c.request(ctx, http.MethodPost, "/validate", map[string]any{"iban": iban}, nil, &out)
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// ValidateBulk validates up to 100 IBANs in one request. Results come back in
+// ValidateBulk validates a list of IBANs in one request. Results come back in
 // the same order as the input.
 //
-// It needs a key on the Basic plan or above; a key with a verified account can
-// try it with up to 10 IBANs per call, and over that the API answers HTTP 400
-// with the code "TOO_MANY_IBANS". Each IBAN in the call counts one request.
+// One call takes 500 IBANs on the Basic plan, 2,500 on Starter and 10,000 on
+// Growth and Enterprise; a key with a verified account can try it with up to
+// 10. Over that the API answers HTTP 400 with the code "TOO_MANY_IBANS". Each
+// IBAN in the call counts one request.
 func (c *Client) ValidateBulk(ctx context.Context, ibans []string) (*BatchResult, error) {
+	return c.ValidateBulkIdempotent(ctx, ibans, "")
+}
+
+// ValidateBulkIdempotent is ValidateBulk with an idempotency key, which makes a
+// retry safe: the same key with the same list is answered again within 24 hours
+// without using more requests. The key is 16 to 128 visible ASCII characters, a
+// UUID for example. An empty key sends none.
+func (c *Client) ValidateBulkIdempotent(ctx context.Context, ibans []string, idempotencyKey string) (*BatchResult, error) {
 	if ibans == nil {
 		ibans = []string{}
 	}
+	var header http.Header
+	if idempotencyKey != "" {
+		header = http.Header{"Idempotency-Key": {idempotencyKey}}
+	}
 	var out BatchResult
-	err := c.request(ctx, http.MethodPost, "/validate/bulk", map[string]any{"ibans": ibans}, &out)
+	err := c.request(ctx, http.MethodPost, "/validate/bulk", map[string]any{"ibans": ibans}, header, &out)
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// PaymentQRInput is what a payment QR code carries. IBAN and Name are required.
+type PaymentQRInput struct {
+	// IBAN is a SEPA account.
+	IBAN string `json:"iban"`
+	// Name is the beneficiary, up to 70 characters.
+	Name string `json:"name"`
+	// Amount is in euros, 0.01 to 999999999.99, written as "49.90".
+	Amount string `json:"amount,omitempty"`
+	// Reference is free text, up to 140 characters.
+	Reference string `json:"reference,omitempty"`
+	// StructuredReference is an ISO 11649 reference (RF...), instead of
+	// Reference.
+	StructuredReference string `json:"structured_reference,omitempty"`
+	// BIC is needed for an account outside the EEA whose bank the API does not
+	// hold.
+	BIC string `json:"bic,omitempty"`
+	// Purpose is a purpose code of up to four characters.
+	Purpose string `json:"purpose,omitempty"`
+	// Info is a note to the payer, up to 70 characters.
+	Info string `json:"info,omitempty"`
+	// Format is "svg" or "png"; empty means "svg".
+	Format string `json:"format,omitempty"`
+	// Size is the width in pixels, 128 to 2048; zero means 512.
+	Size int `json:"size,omitempty"`
+}
+
+// PaymentQR draws the EPC payment QR code (GiroCode) for a SEPA account and
+// returns the image itself, an SVG or a PNG.
+//
+// It needs a key on the Basic plan or above, or a verified account for the
+// trial. Each call counts one request; a refused field comes back as
+// ErrBadRequest with the code "INVALID_QR_FIELD" and counts none. Nothing is
+// stored.
+func (c *Client) PaymentQR(ctx context.Context, input PaymentQRInput) ([]byte, error) {
+	header := http.Header{"Accept": {"image/svg+xml, image/png, application/json"}}
+	_, raw, err := c.send(ctx, http.MethodPost, "/qr", input, header)
+	return raw, err
 }
 
 // Extract scans free text (emails, invoices) for IBAN-shaped strings and
@@ -162,7 +214,7 @@ func (c *Client) ValidateBulk(ctx context.Context, ibans []string) (*BatchResult
 // and a call counts at least one.
 func (c *Client) Extract(ctx context.Context, text string) (*BatchResult, error) {
 	var out BatchResult
-	err := c.request(ctx, http.MethodPost, "/extract", map[string]any{"text": text}, &out)
+	err := c.request(ctx, http.MethodPost, "/extract", map[string]any{"text": text}, nil, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +230,7 @@ func (c *Client) Extract(ctx context.Context, text string) (*BatchResult, error)
 func (c *Client) CountryFormat(ctx context.Context, country string) (*FormatSpec, error) {
 	var out FormatSpec
 	path := "/formats/" + url.PathEscape(strings.ToLower(country))
-	err := c.request(ctx, http.MethodGet, path, nil, &out)
+	err := c.request(ctx, http.MethodGet, path, nil, nil, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -195,26 +247,58 @@ func (c *Client) CountryFormat(ctx context.Context, country string) (*FormatSpec
 func (c *Client) LookupBIC(ctx context.Context, bic string) (*BankRecord, error) {
 	var out BankRecord
 	path := "/swift/" + url.PathEscape(strings.ToUpper(bic))
-	err := c.request(ctx, http.MethodGet, path, nil, &out)
+	err := c.request(ctx, http.MethodGet, path, nil, nil, &out)
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func (c *Client) request(ctx context.Context, method, path string, payload any, out any) error {
+func (c *Client) request(ctx context.Context, method, path string, payload any, header http.Header, out any) error {
+	status, raw, err := c.send(ctx, method, path, payload, header)
+	if err != nil {
+		return err
+	}
+
+	decoded := decodeObject(raw)
+	if decoded == nil {
+		message := "the API returned a body that is not a JSON object"
+		if len(bytes.TrimSpace(raw)) == 0 {
+			message = "the API returned an empty body"
+		}
+		return &Error{Status: status, Message: message, kind: ErrAPI}
+	}
+
+	if err := json.Unmarshal(raw, out); err != nil {
+		return &Error{Status: status, Message: "could not decode the response: " + err.Error(), Response: decoded, kind: ErrAPI}
+	}
+	return nil
+}
+
+// decodeObject returns nil when raw is empty or not a JSON object.
+func decodeObject(raw []byte) map[string]any {
+	var decoded map[string]any
+	if json.Unmarshal(raw, &decoded) != nil {
+		return nil
+	}
+	return decoded
+}
+
+// send returns the status and the untouched body of an answer below 400, and an
+// *Error for everything else.
+func (c *Client) send(ctx context.Context, method, path string, payload any, header http.Header) (int, []byte, error) {
 	var body io.Reader
 	if payload != nil {
 		encoded, err := json.Marshal(payload)
 		if err != nil {
-			return &Error{Message: "could not encode the request body: " + err.Error(), kind: ErrAPI}
+			return 0, nil, &Error{Message: "could not encode the request body: " + err.Error(), kind: ErrAPI}
 		}
 		body = bytes.NewReader(encoded)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
-		return &Error{Message: "could not build the request: " + err.Error(), kind: ErrTransport}
+		return 0, nil, &Error{Message: "could not build the request: " + err.Error(), kind: ErrTransport}
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "ibanchecker-go/"+Version)
@@ -224,43 +308,25 @@ func (c *Client) request(ctx context.Context, method, path string, payload any, 
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	for name, values := range header {
+		req.Header[name] = values
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return &Error{Message: fmt.Sprintf("request to %s failed: %s", c.baseURL+path, err), kind: ErrTransport}
+		return 0, nil, &Error{Message: fmt.Sprintf("request to %s failed: %s", c.baseURL+path, err), kind: ErrTransport}
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return &Error{Status: resp.StatusCode, Message: "could not read the response body: " + err.Error(), kind: ErrTransport}
-	}
-
-	// Decoded separately from out, so an error status still carries whatever
-	// the API said even when it does not match the expected shape.
-	var decoded map[string]any
-	if len(bytes.TrimSpace(raw)) > 0 {
-		if jsonErr := json.Unmarshal(raw, &decoded); jsonErr != nil {
-			decoded = nil
-		}
+		return 0, nil, &Error{Status: resp.StatusCode, Message: "could not read the response body: " + err.Error(), kind: ErrTransport}
 	}
 
 	if resp.StatusCode >= 400 {
-		return apiError(resp.StatusCode, decoded)
+		return 0, nil, apiError(resp.StatusCode, decodeObject(raw))
 	}
-
-	if decoded == nil {
-		message := "the API returned a body that is not a JSON object"
-		if len(bytes.TrimSpace(raw)) == 0 {
-			message = "the API returned an empty body"
-		}
-		return &Error{Status: resp.StatusCode, Message: message, kind: ErrAPI}
-	}
-
-	if err := json.Unmarshal(raw, out); err != nil {
-		return &Error{Status: resp.StatusCode, Message: "could not decode the response: " + err.Error(), Response: decoded, kind: ErrAPI}
-	}
-	return nil
+	return resp.StatusCode, raw, nil
 }
 
 func apiError(status int, decoded map[string]any) *Error {

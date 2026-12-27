@@ -9,9 +9,12 @@ import (
 // with errors.Is; reach for errors.As and *Error when you need the status, the
 // machine-readable code or the decoded body.
 var (
-	// ErrBadRequest is returned for HTTP 400: the request was malformed, or a
-	// trial call went over the trial size (Code "TOO_MANY_IBANS" for
-	// ValidateBulk, "TEXT_TOO_LONG" for Extract).
+	// ErrBadRequest is returned for HTTP 400: the request was malformed. Code is
+	// "TOO_MANY_IBANS" for a bulk call over the size the plan or the trial
+	// takes, "TEXT_TOO_LONG" for an extraction that is too long,
+	// "INVALID_IDEMPOTENCY_KEY" for a key of the wrong shape, and
+	// "INVALID_QR_FIELD" for a payment QR code that cannot be drawn
+	// (Response["field"] names the field).
 	ErrBadRequest = errors.New("bad request")
 
 	// ErrAuthentication is returned for HTTP 401: the API key is missing,

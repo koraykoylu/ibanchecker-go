@@ -2,7 +2,7 @@
 
 Official Go client for the [ibanchecker.cash](https://ibanchecker.cash) IBAN validation API.
 
-Validate IBANs across 92 countries, validate up to 100 IBANs per request, extract IBANs from free text, look up country format specifications, and resolve SWIFT/BIC codes. No IBAN data is stored or logged; all validation runs in memory at the edge.
+Validate IBANs across 92 countries, one at a time or up to 10,000 in one request, see what to read before you pay an account, extract IBANs from free text, look up country format specifications, resolve SWIFT/BIC codes, and draw payment QR codes. No IBAN data is stored or logged; all validation runs in memory at the edge.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/koraykoylu/ibanchecker-go.svg)](https://pkg.go.dev/github.com/koraykoylu/ibanchecker-go)
 
@@ -57,10 +57,12 @@ Every method except `CountryFormat` needs an API key, `LookupBIC` included. With
 What a key can call follows its plan:
 
 - A free key covers `Validate` only.
-- `ValidateBulk` and `LookupBIC` need the Basic plan or above (Basic, Starter, Growth, Enterprise).
+- `ValidateBulk`, `LookupBIC` and `PaymentQR` need the Basic plan or above (Basic, Starter, Growth, Enterprise).
+- One bulk call takes 500 IBANs on Basic, 2,500 on Starter and 10,000 on Growth and Enterprise.
+- `PaymentCheck` on a result is filled from the Basic plan, `Schemes` from the Starter plan.
 - `Extract` needs the Growth plan or above (Growth, Enterprise).
 
-A key whose email address has a verified account at [ibanchecker.cash/dashboard](https://ibanchecker.cash/dashboard) can try the methods its plan lacks: `ValidateBulk` with up to 10 IBANs per call, `LookupBIC`, and `Extract` with up to 5,000 characters per call. The trial applies to any plan that lacks the method, so a Basic key with a verified account can try `Extract`. A trial call over that size gets HTTP 400 with the code `TOO_MANY_IBANS` (bulk) or `TEXT_TOO_LONG` (extraction), returned as `ErrBadRequest`.
+A key whose email address has a verified account at [ibanchecker.cash/dashboard](https://ibanchecker.cash/dashboard) can try the methods its plan lacks: `ValidateBulk` with up to 10 IBANs per call, `LookupBIC`, `PaymentQR`, and `Extract` with up to 5,000 characters per call. The trial applies to any plan that lacks the method, so a Basic key with a verified account can try `Extract`. A call over the size the plan or the trial takes gets HTTP 400 with the code `TOO_MANY_IBANS` (bulk) or `TEXT_TOO_LONG` (extraction), returned as `ErrBadRequest`.
 
 `CountryFormat` works without a key. It is limited to 100 requests an hour per IP, with or without one; beyond that the API answers HTTP 429 with the code `RATE_LIMIT_EXCEEDED`. The hourly limit applies to country formats only.
 
@@ -71,7 +73,7 @@ client := ibanchecker.New(os.Getenv("IBANCHECKER_API_KEY"))
 formats := ibanchecker.New("") // CountryFormat only
 ```
 
-The key is sent as `Authorization: Bearer <key>`. Requests made with it count against the monthly quota, which all keys of the same email address share: `Validate` and `LookupBIC` count one request per call, `ValidateBulk` one per IBAN in the call, and `Extract` one per IBAN found (at least one per call). Once the quota is used up the API answers HTTP 429 with the code `QUOTA_EXCEEDED` until the 1st of the next month (UTC), and a call that costs more than the requests left this month gets the same answer.
+The key is sent as `Authorization: Bearer <key>`. Requests made with it count against the monthly quota, which all keys of the same email address share: `Validate`, `LookupBIC` and `PaymentQR` count one request per call, `ValidateBulk` one per IBAN in the call, and `Extract` one per IBAN found (at least one per call). Once the quota is used up the API answers HTTP 429 with the code `QUOTA_EXCEEDED` until the 1st of the next month (UTC), and a call that costs more than the requests left this month gets the same answer.
 
 ### A method outside the key's plan
 
@@ -89,10 +91,12 @@ if errors.As(err, &apiErr) && apiErr.Code == "PLAN_REQUIRED" {
 | Method | API key | Description |
 | --- | --- | --- |
 | `Validate(ctx, iban)` | required, any plan | Validate a single IBAN. Returns a `*ValidationResult`. |
-| `ValidateBulk(ctx, ibans)` | required, Basic or above | Validate up to 100 IBANs (10 on the trial). Returns a `*BatchResult`. |
+| `ValidateBulk(ctx, ibans)` | required, Basic or above | Validate a list: 500 IBANs on Basic, 2,500 on Starter, 10,000 on Growth and Enterprise (10 on the trial). Returns a `*BatchResult`. |
+| `ValidateBulkIdempotent(ctx, ibans, key)` | required, Basic or above | The same with an idempotency key, so a retry is not charged twice. |
 | `Extract(ctx, text)` | required, Growth or above | Find and validate IBANs in free text (up to 50,000 chars; 5,000 on the trial). Returns a `*BatchResult`. |
 | `CountryFormat(ctx, country)` | optional | IBAN format spec for an ISO country code. Returns a `*FormatSpec`. |
 | `LookupBIC(ctx, bic)` | required, Basic or above | Resolve an 8 or 11 character BIC. Returns a `*BankRecord`. |
+| `PaymentQR(ctx, input)` | required, Basic or above | Draw the EPC payment QR code for a SEPA account. Returns the image as `[]byte`. |
 
 ### Bulk validation
 
@@ -112,6 +116,69 @@ for _, r := range batch.Results { // results come back in input order
 	fmt.Println(r.IBAN, r.Valid)
 }
 ```
+
+A call that timed out may still have been charged. Send an idempotency key with it, and the same key with the same list is answered again within 24 hours without using more requests. The key is 16 to 128 visible ASCII characters. The default timeout is 10 seconds; give the client a longer one for a list of thousands.
+
+```go
+client := ibanchecker.New(apiKey, ibanchecker.WithTimeout(time.Minute))
+
+b := make([]byte, 16)
+if _, err := rand.Read(b); err != nil { // crypto/rand
+	log.Fatal(err)
+}
+key := hex.EncodeToString(b) // keep it with the list until you have the answer
+
+batch, err := client.ValidateBulkIdempotent(ctx, ibans, key)
+```
+
+### Payment check
+
+`ValidationResult.PaymentCheck` holds what to read before you pay a valid IBAN: `BankStatus` (`"active"`, `"merged"`, `"closed"`, or empty when no bank is held for the code), `BankCodeWithdrawn`, and `Warnings`. A warning has a `Code` (`BANK_MERGED`, `BANK_CLOSED`, `BANK_CODE_WITHDRAWN`, `BANK_NOTICE`, `SORT_CODE_MISMATCH`, `NATIONAL_CHECK_FAILED`), a `Message`, and, where one is held, the bank's `Successor` and the `Source` of the notice.
+
+None of it changes `Valid`, and it does not say whether the account exists or whose it is. It comes with the Basic plan and above; below it, on trial calls and on an invalid IBAN it is `nil`.
+
+```go
+result, err := client.Validate(ctx, "ES0200750418150200051332")
+if check := result.PaymentCheck; check != nil {
+	for _, w := range check.Warnings {
+		fmt.Println(w.Code, w.Message)     // BANK_MERGED Banco Popular was absorbed by ...
+		fmt.Println(w.Successor, w.Source) // Banco Santander https://www.santander.com/...
+	}
+}
+```
+
+### Payment schemes
+
+`ValidationResult.Schemes` tells whether the bank takes part in SEPA Credit Transfer (`SCT`), SEPA Instant (`SCTInst`), the two direct debit schemes (`SDDCore`, `SDDB2B`) and Verification of Payee (`VOP`), as the EPC registers stand on the day of the call. Each is a `*bool`, `nil` when it is not known; all five are `nil` for a bank that has closed or merged.
+
+It comes with the Starter plan and above; below it, on trial calls and when the bank is not in the directory it is `nil`. `LookupBIC` returns the same `Schemes` from the Basic plan.
+
+```go
+if s := result.Schemes; s != nil && s.SCTInst != nil && *s.SCTInst {
+	fmt.Println("The bank takes instant payments")
+}
+```
+
+### Payment QR code
+
+`PaymentQR` draws the EPC payment QR code, also called GiroCode, that banking apps read to fill in a SEPA transfer. It returns the image itself, an SVG or a PNG.
+
+```go
+png, err := client.PaymentQR(ctx, ibanchecker.PaymentQRInput{
+	IBAN:      "DE89370400440532013000",
+	Name:      "Example GmbH", // the beneficiary
+	Amount:    "49.90",        // euros
+	Reference: "Invoice 2026-118",
+	Format:    "png", // "svg" by default
+	Size:      512,   // pixels, 128 to 2048
+})
+if err != nil {
+	log.Fatal(err)
+}
+err = os.WriteFile("invoice.png", png, 0o644)
+```
+
+A code carries `Reference` (free text) or `StructuredReference` (ISO 11649, `RF...`), not both. `BIC`, `Purpose` and `Info` are optional. A field that cannot go into the code comes back as `ErrBadRequest` with the code `INVALID_QR_FIELD` and its name in `apiErr.Response["field"]`, and uses no request. Nothing is stored.
 
 ### Extract from text
 
@@ -188,7 +255,7 @@ A `QUOTA_EXCEEDED` error also carries `upgrade_url` in `apiErr.Response`. A `PLA
 
 | Sentinel | Returned when |
 | --- | --- |
-| `ErrBadRequest` | HTTP 400, the request was malformed, or a trial call went over the trial size (`TOO_MANY_IBANS`, `TEXT_TOO_LONG`) |
+| `ErrBadRequest` | HTTP 400, the request was malformed (`INVALID_QR_FIELD`, `INVALID_IDEMPOTENCY_KEY` among others), or over the size the plan or the trial takes (`TOO_MANY_IBANS`, `TEXT_TOO_LONG`) |
 | `ErrAuthentication` | HTTP 401, the API key is missing (every method except `CountryFormat` needs one, `LookupBIC` included), invalid or inactive |
 | `ErrNotFound` | HTTP 404, no such country code or BIC |
 | `ErrRateLimit` | HTTP 429, the monthly quota, shared by all keys of the same email address, is used up or the call costs more than is left (`QUOTA_EXCEEDED`), or `CountryFormat`, with or without a key, went over 100 an hour per IP (`RATE_LIMIT_EXCEEDED`) |
